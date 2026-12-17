@@ -528,7 +528,7 @@ main.clean-top{margin:0}
     <p class="community-game-flash" id="snakeMessage" aria-live="polite">准备出发，奶茶就在前方。</p>
   </div>
   <div class="community-game" id="gameFruit" hidden><p id="fruit-nick-status" class="community-feedback" aria-live="polite"></p>
-<header><div><p class="eyebrow">圆形水果 · 本机计分</p><h1>🍉 合成大西瓜</h1></div><button id="fruit-restart" type="button">重新开局</button></header>
+<header><div><p class="eyebrow">圆形水果 · 结束自动结算</p><h1>🍉 合成大西瓜</h1></div><button id="fruit-restart" type="button">重新开局</button></header>
 <div class="layout">
 <div class="play" aria-label="游戏区">
 <canvas id="fruit-game" width="800" height="1040" tabindex="0" aria-label="水果投放区，左右键瞄准，空格投放"></canvas>
@@ -541,7 +541,7 @@ main.clean-top{margin:0}
 </aside>
 </div>
 </div>
-  <p class="community-best-select-hint">本机最高分会自动保存。跑酷和贪吃蛇结束后上榜，合成 911 可点击「结算上榜」。大西瓜记录保存在本机。</p>
+  <p class="community-best-select-hint">本机最高分会自动保存。跑酷和贪吃蛇结束后上榜，合成 911 可点击「结算上榜」。大西瓜结束后自动上榜。云端按浏览器分别保留最高分，昵称和分数公开显示。</p>
 </section>
 
 <section id="moyuRank" role="tabpanel" aria-labelledby="moyuTabRank" hidden>
@@ -550,6 +550,7 @@ main.clean-top{margin:0}
     <button type="button" class="community-rank-filter" data-rank="runner" aria-pressed="true">🐈‍⬛ 跑酷榜</button>
     <button type="button" class="community-rank-filter" data-rank="merge" aria-pressed="false">🏎️ 合成榜</button>
     <button type="button" class="community-rank-filter" data-rank="snake" aria-pressed="false">🐍 贪吃蛇榜</button>
+    <button type="button" class="community-rank-filter" data-rank="fruit" aria-pressed="false">🍉 西瓜榜</button>
   </div>
   <div id="moyuRankingList" class="community-board"></div>
   <p id="moyuRankingFeedback" class="community-feedback" aria-live="polite"></p>
@@ -625,7 +626,7 @@ renderRaise();updateClock();setInterval(updateClock,1000);
 const $=id=>document.getElementById(id);
 const store=(key,value)=>{try{localStorage.setItem('nagito_moyu_'+key,JSON.stringify(value))}catch{}};
 const read=(key,fallback)=>{try{return JSON.parse(localStorage.getItem('nagito_moyu_'+key))??fallback}catch{return fallback}};
-const gameTitles={runner:'黑猫跑酷',merge:'合成 911',snake:'黑猫贪吃蛇'};
+const gameTitles={runner:'黑猫跑酷',merge:'合成 911',snake:'黑猫贪吃蛇',fruit:'合成大西瓜'};
 const setFruitActive=(()=>{
 'use strict';
 const W=400,H=520,LEFT=18,RIGHT=382,FLOOR=502,LINE=100;
@@ -772,13 +773,16 @@ function updateNext(){
  paintFruit(nextCtx,24,24,next,15/fruit[next][1]);
  el('next-name').textContent=fruit[next][0];
 }
+let fruitStarted=false;
 function reset(focus=true){
+ fruitStarted=false;
  bodies=[];aim=W/2;current=pick();next=pick();score=0;cooldown=0;overflow=0;ended=false;
  el('score').textContent='0';el('best').textContent=best;el('overlay').hidden=true;updateNext();if(focus)canvas.focus({preventScroll:true});
 }
 function ball(x,y,type,vx=0,vy=0,age=0){return {x,y,type,r:fruit[type][1],vx,vy,age}}
 function drop(){
  if(ended||cooldown>0)return;
+ if(!fruitStarted){fruitStarted=true;window.dispatchEvent(new Event('fruit-start'))}
  const r=fruit[current][1],x=clamp(aim,LEFT+r,RIGHT-r);
  bodies.push(ball(x,49,current,0,35));current=next;next=pick();
  cooldown=.43;updateNext();
@@ -821,7 +825,7 @@ function step(dt){
  for(let pass=0;pass<5;pass++){solve();for(const b of bodies)bounds(b)}
  const above=bodies.some(b=>b.age>.8&&b.y-b.r<LINE);
  overflow=above?overflow+dt:0;
- if(overflow>=1.25){ended=true;el('result').textContent='本局得分 '+score;el('overlay').hidden=false;el('again').focus({preventScroll:true})}
+ if(overflow>=1.25){ended=true;window.dispatchEvent(new CustomEvent('fruit-end',{detail:score}));el('result').textContent='本局得分 '+score;el('overlay').hidden=false;el('again').focus({preventScroll:true})}
 }
 function draw(){
  ctx.fillStyle='#1a2036';ctx.fillRect(0,0,W,H);
@@ -977,6 +981,8 @@ async function refreshRank(){
 }
 const rounds={};
 const saving={};
+window.addEventListener('fruit-start',()=>beginRound('fruit'));
+window.addEventListener('fruit-end',e=>recordScore('fruit',e.detail));
 function beginRound(game){
  if(!communityEndpoint)return;
  const issued=(saving[game]||Promise.resolve()).then(async()=>{
@@ -986,19 +992,20 @@ function beginRound(game){
  rounds[game]=issued;
 }
 function recordScore(game,value){
- updateBest(game,value);
+ if(game!=='fruit')updateBest(game,value);
  const issued=rounds[game];
  delete rounds[game];
  if(value<=0||!issued)return;
- const status={runner:'runnerMessage',merge:'mergeMessage',snake:'snakeMessage'}[game];
+ const status={runner:'runnerMessage',merge:'mergeMessage',snake:'snakeMessage',fruit:'fruit-result'}[game];
  saving[game]=(async()=>{
   try{
    const token=await issued;
    if(!token)throw Error('未能取得本局凭证');
-   await apiCall('leaderboard','POST',{gameId:game,score:Math.floor(value),token});
+   const result=await apiCall('leaderboard','POST',{gameId:game,score:Math.floor(value),token});
+   if(!rounds[game])$(status).textContent+=result.improved?' · 云端最高分已更新':' · 云端已保留最高分';
    if(!$('moyuRank').hidden)refreshRank();
   }catch(e){
-   if(!rounds[game])feedback(status,'已保存本机最高分，云端同步失败：'+e.message);
+   if(!rounds[game])$(status).textContent+=' · 本机已保存，云端同步失败：'+e.message;
   }
  })();
 }
